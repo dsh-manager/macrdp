@@ -1,0 +1,187 @@
+name: build macrdp for Intel macOS 15
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "macrdp commit or tag to build"
+        required: false
+        default: "762d4c14e4941d3b7cd5edb67cc8a64780704d6a"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macrdp-macos15-intel
+  cancel-in-progress: false
+
+env:
+  DEPLOYMENT_TARGET: "15.0"
+  MACOSX_DEPLOYMENT_TARGET: "15.0"
+  CMAKE_OSX_DEPLOYMENT_TARGET: "15.0"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build native Intel app
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout pinned macrdp source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+
+      - name: Pin Xcode 16.4
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          xcodebuild -version
+          xcrun swift --version
+
+      - name: Install official Rust 1.95.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --proto '=https' --tlsv1.2 -sSf \
+            https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          sh "$RUNNER_TEMP/rustup-init.sh" -y \
+            --no-modify-path \
+            --profile minimal \
+            --default-toolchain 1.95.0 \
+            --target x86_64-apple-darwin
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build official NASM 3.02
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 \
+            https://www.nasm.us/pub/nasm/releasebuilds/3.02/nasm-3.02.tar.gz \
+            -o "$RUNNER_TEMP/nasm-3.02.tar.gz"
+          tar -xzf "$RUNNER_TEMP/nasm-3.02.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/nasm-3.02"
+          ./configure --prefix="$RUNNER_TEMP/nasm-3.02-install"
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          echo "$RUNNER_TEMP/nasm-3.02-install/bin" >> "$GITHUB_PATH"
+
+      - name: Verify runner and toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "x86_64"
+          sw_vers
+          cmake --version | head -1
+          nasm -v
+          rustc --version
+          cargo --version
+
+      - name: Apply macOS 15 deployment metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i '' 's/\.macOS(\.v13)/.macOS(.v15)/' gui/Package.swift
+          sed -i '' 's/-mmacosx-version-min=12.3/-mmacosx-version-min=15.0/' packaging/make-audio-plugin.sh
+          /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion 15.0' packaging/Info.plist
+          git diff --check
+
+      - name: Build release server and IFD handler
+        shell: bash
+        env:
+          RUSTFLAGS: "-C link-arg=-mmacosx-version-min=15.0"
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --target x86_64-apple-darwin
+          cargo build --release --locked --manifest-path ifd-handler/Cargo.toml
+
+      - name: Build Swift helper executables
+        shell: bash
+        env:
+          SWIFT_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          set -euo pipefail
+          (cd gui && swift build -c release --product macrdphud)
+          (cd gui && swift build -c release --product macrdpshield)
+
+      - name: Assemble and sign macrdp.app
+        shell: bash
+        env:
+          ARCHS: x86_64
+        run: |
+          set -euo pipefail
+          mkdir -p target/release
+          cp target/x86_64-apple-darwin/release/macrdp target/release/macrdp
+          SKIP_BUILD=1 APP_DIR="$RUNNER_TEMP/appout" packaging/make-app.sh
+          test -x target/macrdp.app/Contents/MacOS/macrdp
+          test -f target/macrdp.app/Contents/Resources/macrdphud
+          test -f target/macrdp.app/Contents/Resources/macrdpshield
+          test -f target/macrdp.app/Contents/Resources/ifd-macrdp.bundle/Contents/MacOS/libifd_macrdp.dylib
+          test -f target/macrdp.app/Contents/Resources/macrdp-mic.driver/Contents/MacOS/macrdp-mic
+          codesign --verify --deep --strict target/macrdp.app
+
+      - name: Verify x86_64 and macOS 15 minimum version
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' \
+            target/macrdp.app/Contents/Info.plist)" = "15.0"
+
+          machos=(
+            "target/macrdp.app/Contents/MacOS/macrdp"
+            "target/macrdp.app/Contents/Resources/macrdphud"
+            "target/macrdp.app/Contents/Resources/macrdpshield"
+            "target/macrdp.app/Contents/Resources/ifd-macrdp.bundle/Contents/MacOS/libifd_macrdp.dylib"
+            "target/macrdp.app/Contents/Resources/macrdp-mic.driver/Contents/MacOS/macrdp-mic"
+          )
+
+          for macho in "${machos[@]}"; do
+            archs="$(lipo -archs "$macho" | xargs)"
+            minos="$(xcrun vtool -show-build "$macho" | awk '/minos / {print $2; exit}')"
+            printf '%s: archs=%s minos=%s\n' "$macho" "$archs" "$minos"
+            test "$archs" = "x86_64"
+            test "$minos" = "15.0"
+          done
+
+      - name: Package artifact and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          NAME="macrdp-v0.17.0-x86_64-macos15-intel-app"
+          mkdir -p dist
+          ditto -c -k --keepParent target/macrdp.app "dist/${NAME}.zip"
+          (
+            cd dist
+            shasum -a 256 "${NAME}.zip" > "${NAME}.zip.sha256"
+          )
+          {
+            echo "name=${NAME}"
+            echo "version=0.17.0"
+            echo "source_commit=762d4c14e4941d3b7cd5edb67cc8a64780704d6a"
+            echo "target=x86_64-apple-darwin"
+            echo "deployment_target=15.0"
+            echo "runner=${ImageOS:-macos-15-intel}"
+            echo "os=$(sw_vers -productVersion)"
+            echo "xcode=$(xcodebuild -version | paste -sd ' ' -)"
+            echo "rustc=$(rustc --version)"
+            echo "cargo=$(cargo --version)"
+            echo "cmake=$(cmake --version | head -1)"
+            echo "nasm=$(nasm -v)"
+          } > dist/BUILD-INFO.txt
+          cat dist/BUILD-INFO.txt
+          cat "dist/${NAME}.zip.sha256"
+
+      - name: Upload app artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macrdp-v0.17.0-x86_64-macos15-intel-app
+          path: |
+            dist/macrdp-v0.17.0-x86_64-macos15-intel-app.zip
+            dist/macrdp-v0.17.0-x86_64-macos15-intel-app.zip.sha256
+            dist/BUILD-INFO.txt
+          if-no-files-found: error
+          retention-days: 7
