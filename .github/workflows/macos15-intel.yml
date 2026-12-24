@@ -85,7 +85,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sed -i '' 's/\.macOS(\.v13)/.macOS(.v15)/' gui/Package.swift
+          sed -i '' 's/\.macOS(\.v13)/.macOS("15.0")/' gui/Package.swift
           sed -i '' 's/-mmacosx-version-min=12.3/-mmacosx-version-min=15.0/' packaging/make-audio-plugin.sh
           /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion 15.0' packaging/Info.plist
           git diff --check
