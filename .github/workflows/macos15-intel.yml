@@ -54,6 +54,7 @@ jobs:
             --profile minimal \
             --default-toolchain 1.95.0 \
             --target x86_64-apple-darwin
+          echo "RUSTUP_TOOLCHAIN=1.95.0" >> "$GITHUB_ENV"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Build official NASM 3.02
@@ -80,6 +81,8 @@ jobs:
           nasm -v
           rustc --version
           cargo --version
+          test "$(rustc --version | awk '{print $2}')" = "1.95.0"
+          test "$(cargo --version | awk '{print $2}')" = "1.95.0"
 
       - name: Apply macOS 15 deployment metadata
         shell: bash
