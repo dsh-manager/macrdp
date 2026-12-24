@@ -25,7 +25,7 @@ env:
 jobs:
   build:
     name: build native Intel app
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 60
 
     steps:
@@ -35,11 +35,11 @@ jobs:
           ref: ${{ inputs.source_ref }}
           persist-credentials: false
 
-      - name: Pin Xcode 16.4
+      - name: Pin Xcode 26.6
         shell: bash
         run: |
           set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
           xcodebuild -version
           xcrun swift --version
 
@@ -164,7 +164,7 @@ jobs:
             echo "source_commit=762d4c14e4941d3b7cd5edb67cc8a64780704d6a"
             echo "target=x86_64-apple-darwin"
             echo "deployment_target=15.0"
-            echo "runner=${ImageOS:-macos-15-intel}"
+            echo "runner=macos-26-intel"
             echo "os=$(sw_vers -productVersion)"
             echo "xcode=$(xcodebuild -version | paste -sd ' ' -)"
             echo "rustc=$(rustc --version)"
